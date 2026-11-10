@@ -31,7 +31,7 @@ A cada INTERVAL = 50 registros no arquivo de dados, salvamos 1 entrada no arquiv
 Na hora de consultar pelo índice:
 1. O programa faz uma busca binária dentro do array de índices para achar qual bloco contém o ID que queremos.
 2. Dá um fseek direto para o byte de início daquele bloco no arquivo binário.
-3. Lê no máximo 10 registros sequenciais até achar a chave (ou interrompe se achar um ID maior).
+3. Lê no máximo 50 registros sequenciais até achar a chave (ou interrompe se achar um ID maior).
 
 O índice parcial é reconstruído automaticamente sempre que um registro é adicionado ou removido, e é salvo em disco (.bin) ao fechar o programa e recarregado ao abrir.
 
