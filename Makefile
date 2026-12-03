@@ -4,7 +4,7 @@ TARGET = trabalho
 
 all: $(TARGET)
 
-$(TARGET): main.c
+$(TARGET): main.c btree.c hashtable.c
 	$(CC) $(CFLAGS) main.c -o $(TARGET)
 
 run: $(TARGET)

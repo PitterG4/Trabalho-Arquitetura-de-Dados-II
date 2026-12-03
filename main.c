@@ -3,6 +3,12 @@
 #include <string.h>
 #include <stdbool.h>
 #include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+#include "btree.c"
+#include "hashtable.c"
 
 #define INTERVAL 50
 
@@ -33,6 +39,67 @@ int product_clusters = 0;
 
 Index *access_index = NULL;
 int access_clusters = 0;
+
+BTreeNode *product_btree = NULL;
+HashTable access_hash;
+bool access_hash_ready = false;
+
+double get_time_ms()
+{
+#ifdef _WIN32
+    LARGE_INTEGER freq, now;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&now);
+    return (double)now.QuadPart * 1000.0 / (double)freq.QuadPart;
+#else
+    return (double)clock() * 1000.0 / CLOCKS_PER_SEC;
+#endif
+}
+
+double build_product_btree()
+{
+    double start = get_time_ms();
+
+    btree_free(product_btree);
+    product_btree = NULL;
+
+    FILE *binary = fopen("data/produtos.bin", "rb");
+    if (binary == NULL) return 0.0;
+
+    Product buffer;
+    long long offset = 0;
+
+    while (fread(&buffer, sizeof(Product), 1, binary) == 1) {
+        btree_insert(&product_btree, buffer.id, offset);
+        offset += (long long)sizeof(Product);
+    }
+
+    fclose(binary);
+    return get_time_ms() - start;
+}
+
+double build_access_hash()
+{
+    double start = get_time_ms();
+
+    if (access_hash_ready) hash_free(&access_hash);
+    else hash_init(&access_hash);
+
+    FILE *binary = fopen("data/acessos.bin", "rb");
+    if (binary == NULL) return 0.0;
+
+    Access buffer;
+    long long offset = 0;
+
+    while (fread(&buffer, sizeof(Access), 1, binary) == 1) {
+        hash_insert(&access_hash, buffer.user_id, offset);
+        offset += (long long)sizeof(Access);
+    }
+
+    fclose(binary);
+    access_hash_ready = true;
+    return get_time_ms() - start;
+}
 
 // Preenche o texto com espacos em branco no final para manter tamanho fixo
 void format_text(char *destination, const char *source, int size)
@@ -339,22 +406,18 @@ void binary_search_access()
     printf("Tempo gasto: %f segundos\n", time_spent);
 }
 
-void index_search_product()
+bool search_product_partial_index(int target_id, Product *out, int *out_pos, int *comparisons)
 {
-    int target_id;
-    printf("Digite o ID do produto para buscar: ");
-    scanf("%d", &target_id);
-    getchar();
+    if (product_index == NULL || product_clusters == 0) return false;
 
     int first = 0;
     int last = product_clusters - 1;
     int cluster_index = 0;
-    int comparisons = 0;
+    int comps = 0;
 
     while (first <= last) {
         int mid = (first + last) / 2;
-
-        comparisons++;
+        comps++;
 
         if (target_id == product_index[mid].id) {
             cluster_index = mid;
@@ -368,7 +431,7 @@ void index_search_product()
     }
 
     FILE *binary = fopen("data/produtos.bin", "rb");
-    if (binary == NULL) return;
+    if (binary == NULL) return false;
 
     fseek(binary, product_index[cluster_index].idx * sizeof(Product), SEEK_SET);
 
@@ -377,7 +440,7 @@ void index_search_product()
 
     for (int i = 0; i < INTERVAL; i++) {
         if (fread(&buffer, sizeof(Product), 1, binary) != 1) break;
-        comparisons++;
+        comps++;
 
         if (target_id == buffer.id) {
             found = product_index[cluster_index].idx + i;
@@ -387,7 +450,27 @@ void index_search_product()
     }
     fclose(binary);
 
+    if (comparisons) *comparisons = comps;
     if (found != -1) {
+        if (out) *out = buffer;
+        if (out_pos) *out_pos = found;
+        return true;
+    }
+    return false;
+}
+
+void index_search_product()
+{
+    int target_id;
+    printf("Digite o ID do produto para buscar: ");
+    scanf("%d", &target_id);
+    getchar();
+
+    Product buffer;
+    int found = -1;
+    int comparisons = 0;
+
+    if (search_product_partial_index(target_id, &buffer, &found, &comparisons)) {
         printf("Produto %d encontrado no byte %d! Comparacoes: %d\n",
                target_id, (int)(found * sizeof(Product)), comparisons);
         printf("ID: %d | Categoria: %s | Marca: %s | Preco: %.2f\n",
@@ -507,6 +590,10 @@ void add_product()
     rename("data/temp.bin", "data/produtos.bin");
 
     rebuild_product_index();
+    if (product_btree != NULL) {
+        double t = build_product_btree();
+        printf("Arvore B recriada em %.4f ms.\n", t);
+    }
     printf("Produto adicionado!\n");
 }
 
@@ -562,6 +649,10 @@ void add_access()
     rename("data/temp.bin", "data/acessos.bin");
 
     rebuild_access_index();
+    if (access_hash_ready) {
+        double t = build_access_hash();
+        printf("Tabela Hash recriada em %.4f ms.\n", t);
+    }
     printf("Acesso adicionado!\n");
 }
 
@@ -597,6 +688,10 @@ void remove_product()
     rename("data/temp.bin", "data/produtos.bin");
 
     rebuild_product_index();
+    if (product_btree != NULL) {
+        double t = build_product_btree();
+        printf("Arvore B recriada em %.4f ms.\n", t);
+    }
     printf("Produto removido!\n");
 }
 
@@ -632,6 +727,10 @@ void remove_access()
     rename("data/temp.bin", "data/acessos.bin");
 
     rebuild_access_index();
+    if (access_hash_ready) {
+        double t = build_access_hash();
+        printf("Tabela Hash recriada em %.4f ms.\n", t);
+    }
     printf("Acesso removido!\n");
 }
 
@@ -684,6 +783,357 @@ void show_queries()
     }
 }
 
+bool search_product_btree(int target_id, Product *out, int *comparisons)
+{
+    int comps = 0;
+    long long offset = btree_search(product_btree, target_id, &comps);
+    if (comparisons) *comparisons = comps;
+    if (offset < 0) return false;
+
+    FILE *binary = fopen("data/produtos.bin", "rb");
+    if (binary == NULL) return false;
+
+    fseek(binary, (long)offset, SEEK_SET);
+    bool ok = (fread(out, sizeof(Product), 1, binary) == 1);
+    fclose(binary);
+    return ok;
+}
+
+int search_access_exhaustive(int target_user_id, Access *sample_out)
+{
+    FILE *binary = fopen("data/acessos.bin", "rb");
+    if (binary == NULL) return 0;
+
+    Access buffer;
+    int count = 0;
+
+    while (fread(&buffer, sizeof(Access), 1, binary) == 1) {
+        if (buffer.user_id == target_user_id) {
+            if (count == 0 && sample_out) *sample_out = buffer;
+            count++;
+        }
+    }
+
+    fclose(binary);
+    return count;
+}
+
+int search_access_hash(int target_user_id, Access *sample_out)
+{
+    if (!access_hash_ready) return 0;
+
+    FILE *binary = fopen("data/acessos.bin", "rb");
+    if (binary == NULL) return 0;
+
+    unsigned int idx = hash_key(target_user_id);
+    HashNode *cur = access_hash.buckets[idx];
+    Access buffer;
+    int count = 0;
+
+    while (cur != NULL) {
+        if (cur->key == target_user_id) {
+            fseek(binary, (long)cur->offset, SEEK_SET);
+            if (fread(&buffer, sizeof(Access), 1, binary) == 1) {
+                if (count == 0 && sample_out) *sample_out = buffer;
+                count++;
+            }
+        }
+        cur = cur->prox;
+    }
+
+    fclose(binary);
+    return count;
+}
+
+void compare_product_query()
+{
+    if (product_btree == NULL) {
+        printf("Arvore B ainda nao criada. Construindo agora...\n");
+        printf("Arvore B criada em %.4f ms.\n", build_product_btree());
+    }
+
+    int target_id;
+    printf("Digite o ID do produto: ");
+    scanf("%d", &target_id);
+    getchar();
+
+    Product p1, p2;
+    int c1 = 0, c2 = 0;
+
+    double t1_start = get_time_ms();
+    bool ok1 = search_product_partial_index(target_id, &p1, NULL, &c1);
+    double t1 = get_time_ms() - t1_start;
+
+    double t2_start = get_time_ms();
+    bool ok2 = search_product_btree(target_id, &p2, &c2);
+    double t2 = get_time_ms() - t2_start;
+
+    if (ok2) {
+        printf("\nID: %d | Categoria: %s | Marca: %s | Preco: %.2f\n",
+               p2.id, p2.category, p2.brand, p2.price);
+    } else {
+        printf("\nProduto %d nao encontrado.\n", target_id);
+    }
+
+    printf("Indice parcial (arquivo): %.4f ms | Comparacoes: %d | Achou: %s\n", t1, c1, ok1 ? "Sim" : "Nao");
+    printf("Arvore B (memoria):       %.4f ms | Comparacoes: %d | Achou: %s\n", t2, c2, ok2 ? "Sim" : "Nao");
+}
+
+void compare_access_query()
+{
+    if (!access_hash_ready) {
+        printf("Tabela Hash ainda nao criada. Construindo agora...\n");
+        printf("Tabela Hash criada em %.4f ms.\n", build_access_hash());
+    }
+
+    int target_user;
+    printf("Digite o user_id para buscar em acessos: ");
+    scanf("%d", &target_user);
+    getchar();
+
+    Access sample;
+    double t1_start = get_time_ms();
+    int count1 = search_access_exhaustive(target_user, &sample);
+    double t1 = get_time_ms() - t1_start;
+
+    double t2_start = get_time_ms();
+    int count2 = search_access_hash(target_user, &sample);
+    double t2 = get_time_ms() - t2_start;
+
+    if (count2 > 0) {
+        printf("\nExemplo encontrado -> ID: %d | Produto: %d | Usuario: %d | Tipo: %s\n",
+               sample.id, sample.product_id, sample.user_id, sample.event_type);
+    } else {
+        printf("\nNenhum acesso encontrado para user_id %d.\n", target_user);
+    }
+
+    printf("Busca exaustiva (arquivo): %.4f ms | Ocorrencias: %d\n", t1, count1);
+    printf("Tabela Hash (memoria):     %.4f ms | Ocorrencias: %d\n", t2, count2);
+}
+
+// Executa todos os experimentos exigidos no Trabalho II e imprime tabelas comparativas
+void run_trabalho2_benchmarks()
+{
+    printf("\n========== EXPERIMENTOS DO TRABALHO II ==========\n");
+
+    double t_build_btree = build_product_btree();
+    double t_build_hash = build_access_hash();
+
+    printf("\n1) Criacao dos indices em memoria:\n");
+    printf("   - Arvore B (produtos.bin | pagina %d B | T=%d | max %d chaves | nodo=%u B): %.4f ms\n",
+           BTREE_PAGE_SIZE, BTREE_T, BTREE_MAX_KEYS, (unsigned)sizeof(BTreeNode), t_build_btree);
+    printf("   - Tabela Hash (acessos.bin -> user_id | %d buckets | encadeamento separado | %d entradas): %.4f ms\n",
+           HASH_SIZE, access_hash.total_entries, t_build_hash);
+
+    // Seleciona 5 chaves espalhadas pelo arquivo de produtos
+    FILE *pf = fopen("data/produtos.bin", "rb");
+    if (pf != NULL) {
+        fseek(pf, 0, SEEK_END);
+        int total_p = ftell(pf) / sizeof(Product);
+        int test_ids[5] = {0};
+        Product tmp;
+
+        for (int i = 0; i < 5 && total_p > 0; i++) {
+            int pos = (i * (total_p - 1)) / 4;
+            fseek(pf, pos * sizeof(Product), SEEK_SET);
+            if (fread(&tmp, sizeof(Product), 1, pf) == 1) test_ids[i] = tmp.id;
+        }
+        fclose(pf);
+
+        printf("\n2) Consultas sobre chave de ordenacao (produtos.bin -> id):\n");
+        printf("   %-12s | %-10s | %-22s | %-20s\n", "Product ID", "Encontrado", "Indice Parcial (ms)", "Arvore B (ms)");
+        printf("   ------------------------------------------------------------------------\n");
+
+        for (int i = 0; i < 5; i++) {
+            Product out;
+            double s1 = get_time_ms();
+            bool ok1 = search_product_partial_index(test_ids[i], &out, NULL, NULL);
+            double d1 = get_time_ms() - s1;
+
+            double s2 = get_time_ms();
+            bool ok2 = search_product_btree(test_ids[i], &out, NULL);
+            double d2 = get_time_ms() - s2;
+
+            printf("   %-12d | %-10s | %-22.4f | %-20.4f\n",
+                   test_ids[i], (ok1 && ok2) ? "Sim" : "Nao", d1, d2);
+        }
+    }
+
+    // Seleciona 5 user_ids espalhados pelo arquivo de acessos
+    FILE *af = fopen("data/acessos.bin", "rb");
+    if (af != NULL) {
+        fseek(af, 0, SEEK_END);
+        int total_a = ftell(af) / sizeof(Access);
+        int test_users[5] = {0};
+        Access tmp;
+
+        for (int i = 0; i < 5 && total_a > 0; i++) {
+            int pos = (i * (total_a - 1)) / 4;
+            fseek(af, pos * sizeof(Access), SEEK_SET);
+            if (fread(&tmp, sizeof(Access), 1, af) == 1) test_users[i] = tmp.user_id;
+        }
+        fclose(af);
+
+        printf("\n3) Consultas sobre coluna nao-chave (acessos.bin -> user_id):\n");
+        printf("   %-12s | %-11s | %-22s | %-20s\n", "User ID", "Ocorrencias", "Busca Exaustiva (ms)", "Tabela Hash (ms)");
+        printf("   -------------------------------------------------------------------------\n");
+
+        for (int i = 0; i < 5; i++) {
+            double s1 = get_time_ms();
+            int c1 = search_access_exhaustive(test_users[i], NULL);
+            double d1 = get_time_ms() - s1;
+
+            double s2 = get_time_ms();
+            int c2 = search_access_hash(test_users[i], NULL);
+            double d2 = get_time_ms() - s2;
+
+            printf("   %-12d | %-11d | %-22.4f | %-20.4f\n",
+                   test_users[i], (c1 == c2) ? c2 : -1, d1, d2);
+        }
+    }
+
+    // Teste 3.3: inclusao e remocao temporaria medindo modificacao incremental e recriacao
+    printf("\n4) Inclusao e remocao (modificacao direta vs recriacao do indice):\n");
+    printf("   %-28s | %-22s | %-20s\n", "Operacao", "Modificacao (ms)", "Recriacao (ms)");
+    printf("   ----------------------------------------------------------------------------\n");
+
+    // Produto temporario no fim do arquivo (mantem ordenacao)
+    pf = fopen("data/produtos.bin", "r+b");
+    if (pf != NULL) {
+        fseek(pf, 0, SEEK_END);
+        long long orig_offset = ftell(pf);
+        Product last_p = {0};
+        if (orig_offset >= (long long)sizeof(Product)) {
+            fseek(pf, (long)(orig_offset - (long long)sizeof(Product)), SEEK_SET);
+            fread(&last_p, sizeof(Product), 1, pf);
+        }
+
+        Product test_p;
+        test_p.id = last_p.id + 1;
+        format_text(test_p.category, "teste.categoria", sizeof(test_p.category));
+        format_text(test_p.brand, "teste", sizeof(test_p.brand));
+        test_p.price = 99.90f;
+        test_p.end_line = '\n';
+
+        fseek(pf, 0, SEEK_END);
+        fwrite(&test_p, sizeof(Product), 1, pf);
+        fclose(pf);
+
+        double s = get_time_ms();
+        btree_insert(&product_btree, test_p.id, orig_offset);
+        double t_mod_ins = get_time_ms() - s;
+        double t_reb_ins = build_product_btree();
+
+        printf("   %-28s | %-22.4f | %-20.4f\n", "Arvore B - Inclusao", t_mod_ins, t_reb_ins);
+
+        // Remove o produto temporario restaurando produtos.bin
+        FILE *in = fopen("data/produtos.bin", "rb");
+        FILE *out = fopen("data/temp.bin", "wb");
+        Product buf;
+        while (fread(&buf, sizeof(Product), 1, in) == 1) {
+            if (buf.id != test_p.id) fwrite(&buf, sizeof(Product), 1, out);
+        }
+        fclose(in);
+        fclose(out);
+        remove("data/produtos.bin");
+        rename("data/temp.bin", "data/produtos.bin");
+
+        s = get_time_ms();
+        btree_remove(&product_btree, test_p.id);
+        double t_mod_rem = get_time_ms() - s;
+        double t_reb_rem = build_product_btree();
+
+        printf("   %-28s | %-22.4f | %-20.4f\n", "Arvore B - Remocao", t_mod_rem, t_reb_rem);
+    }
+
+    // Acesso temporario no fim do arquivo
+    af = fopen("data/acessos.bin", "r+b");
+    if (af != NULL) {
+        fseek(af, 0, SEEK_END);
+        long long orig_offset = ftell(af);
+        Access last_a = {0};
+        if (orig_offset >= (long long)sizeof(Access)) {
+            fseek(af, (long)(orig_offset - (long long)sizeof(Access)), SEEK_SET);
+            fread(&last_a, sizeof(Access), 1, af);
+        }
+
+        Access test_a;
+        test_a.id = last_a.id + 1;
+        test_a.product_id = 1000001;
+        test_a.user_id = 999999999;
+        format_text(test_a.event_time, "2019-10-01 00:00:00 UTC", sizeof(test_a.event_time));
+        format_text(test_a.event_type, "view", sizeof(test_a.event_type));
+        test_a.end_line = '\n';
+
+        fseek(af, 0, SEEK_END);
+        fwrite(&test_a, sizeof(Access), 1, af);
+        fclose(af);
+
+        double s = get_time_ms();
+        hash_insert(&access_hash, test_a.user_id, orig_offset);
+        double t_mod_ins = get_time_ms() - s;
+        double t_reb_ins = build_access_hash();
+
+        printf("   %-28s | %-22.4f | %-20.4f\n", "Tabela Hash - Inclusao", t_mod_ins, t_reb_ins);
+
+        // Remove o acesso temporario restaurando acessos.bin
+        FILE *in = fopen("data/acessos.bin", "rb");
+        FILE *out = fopen("data/temp.bin", "wb");
+        Access buf;
+        while (fread(&buf, sizeof(Access), 1, in) == 1) {
+            if (buf.id != test_a.id) fwrite(&buf, sizeof(Access), 1, out);
+        }
+        fclose(in);
+        fclose(out);
+        remove("data/acessos.bin");
+        rename("data/temp.bin", "data/acessos.bin");
+
+        s = get_time_ms();
+        hash_remove(&access_hash, test_a.user_id, orig_offset);
+        double t_mod_rem = get_time_ms() - s;
+        double t_reb_rem = build_access_hash();
+
+        printf("   %-28s | %-22.4f | %-20.4f\n", "Tabela Hash - Remocao", t_mod_rem, t_reb_rem);
+    }
+
+    printf("\n=================================================\n");
+}
+
+void menu_trabalho2()
+{
+    while (true) {
+        int opt;
+        printf("\n[1] - Criar ou recriar indices\n");
+        printf("[2] - Consultar produto\n");
+        printf("[3] - Consultar acessos por usuario\n");
+        printf("[4] - Executar experimentos\n");
+        printf("[0] - Voltar\n");
+        printf("\nEscolha: ");
+
+        scanf("%1d", &opt);
+        getchar();
+
+        if (opt == 1) {
+            double tb = build_product_btree();
+            double th = build_access_hash();
+            printf("Arvore B criada em %.4f ms (pagina=%d B, T=%d, max %d chaves/nodo, sizeof=%u B).\n",
+                   tb, BTREE_PAGE_SIZE, BTREE_T, BTREE_MAX_KEYS, (unsigned)sizeof(BTreeNode));
+            printf("Tabela Hash criada em %.4f ms (%d buckets, encadeamento separado, %d entradas).\n",
+                   th, HASH_SIZE, access_hash.total_entries);
+        } else if (opt == 2) {
+            compare_product_query();
+        } else if (opt == 3) {
+            compare_access_query();
+        } else if (opt == 4) {
+            run_trabalho2_benchmarks();
+        } else if (opt == 0) {
+            return;
+        } else {
+            printf("Selecione uma opcao correta.\n");
+        }
+    }
+}
+
 int main()
 {
     system("python download.py");
@@ -699,7 +1149,8 @@ int main()
         printf("[6] - Remover registro\n");
         printf("[7] - Consultas do e-commerce\n");
         printf("[8] - Baixar tabela (download.py)\n");
-        printf("[9] - Encerrar programa\n");
+        printf("[9] - Indices em memoria\n");
+        printf("[0] - Encerrar programa\n");
         printf("\nEscolha o que deseja fazer: ");
 
         scanf("%1d", &user);
@@ -713,10 +1164,9 @@ int main()
             system("python download.py");
             insert_initial_data();
         } else if (user == 9) {
-            save_index("data/produtos_index.bin", product_index, product_clusters);
-            save_index("data/acessos_index.bin", access_index, access_clusters);
-            printf("\nPrograma concluido.\n");
-            return 0;
+            menu_trabalho2();
+        } else if (user == 0) {
+            goto cleanup;
         } else if (user >= 2 && user <= 6) {
             int file_option;
             printf("Arquivo ([1] - Produtos | [2] - Acessos): ");
@@ -745,5 +1195,13 @@ int main()
         }
     }
 
+cleanup:
+    save_index("data/produtos_index.bin", product_index, product_clusters);
+    save_index("data/acessos_index.bin", access_index, access_clusters);
+    btree_free(product_btree);
+    if (access_hash_ready) hash_free(&access_hash);
+    free(product_index);
+    free(access_index);
+    printf("\nPrograma concluido.\n");
     return 0;
 }
