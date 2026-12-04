@@ -9,6 +9,7 @@
 
 #include "btree.c"
 #include "hashtable.c"
+#include "rubrik.c"
 
 #define INTERVAL 50
 
@@ -58,6 +59,8 @@ double get_time_ms()
 
 double build_product_btree()
 {
+    if (!rubrik_require_key(false)) return 0.0;
+
     double start = get_time_ms();
 
     btree_free(product_btree);
@@ -69,7 +72,7 @@ double build_product_btree()
     Product buffer;
     long long offset = 0;
 
-    while (fread(&buffer, sizeof(Product), 1, binary) == 1) {
+    while (rubrik_fread(&buffer, sizeof(Product), 1, binary) == 1) {
         btree_insert(&product_btree, buffer.id, offset);
         offset += (long long)sizeof(Product);
     }
@@ -80,6 +83,8 @@ double build_product_btree()
 
 double build_access_hash()
 {
+    if (!rubrik_require_key(false)) return 0.0;
+
     double start = get_time_ms();
 
     if (access_hash_ready) hash_free(&access_hash);
@@ -91,7 +96,7 @@ double build_access_hash()
     Access buffer;
     long long offset = 0;
 
-    while (fread(&buffer, sizeof(Access), 1, binary) == 1) {
+    while (rubrik_fread(&buffer, sizeof(Access), 1, binary) == 1) {
         hash_insert(&access_hash, buffer.user_id, offset);
         offset += (long long)sizeof(Access);
     }
@@ -110,6 +115,11 @@ void format_text(char *destination, const char *source, int size)
 // Constroi o indice parcial pulando de INTERVAL em INTERVAL com fseek
 Index *build_index(const char *file_name, int record_size, int *clusters)
 {
+    if (!rubrik_require_key(false)) {
+        *clusters = 0;
+        return NULL;
+    }
+
     FILE *binary = fopen(file_name, "rb");
     if (binary == NULL) return NULL;
 
@@ -118,16 +128,19 @@ Index *build_index(const char *file_name, int record_size, int *clusters)
 
     *clusters = (elements_amount + INTERVAL - 1) / INTERVAL;
     Index *index = malloc((*clusters) * sizeof(Index));
+    unsigned char *raw = malloc(record_size);
 
     for (int i = 0; i < *clusters; i++) {
         int id;
         fseek(binary, i * INTERVAL * record_size, SEEK_SET);
-        fread(&id, sizeof(int), 1, binary);
+        rubrik_fread(raw, record_size, 1, binary);
+        memcpy(&id, raw, sizeof(int));
 
         index[i].idx = i * INTERVAL;
         index[i].id = id;
     }
 
+    free(raw);
     fclose(binary);
     return index;
 }
@@ -173,6 +186,8 @@ Index *load_index(const char *index_name, const char *data_name, int record_size
 // Converte os CSVs já ordenados pra binario na pasta data
 void insert_initial_data()
 {
+    if (!rubrik_require_key(true)) return;
+
     FILE *product_text = fopen("data/produtos.csv", "r");
     FILE *access_text = fopen("data/acessos.csv", "r");
 
@@ -201,7 +216,7 @@ void insert_initial_data()
         format_text(product.brand, brand, sizeof(product.brand));
         product.end_line = '\n';
 
-        fwrite(&product, sizeof(Product), 1, product_binary);
+        rubrik_fwrite(&product, sizeof(Product), 1, product_binary);
     }
 
     fclose(product_text);
@@ -220,7 +235,7 @@ void insert_initial_data()
         format_text(access.event_type, event_type, sizeof(access.event_type));
         access.end_line = '\n';
 
-        fwrite(&access, sizeof(Access), 1, access_binary);
+        rubrik_fwrite(&access, sizeof(Access), 1, access_binary);
     }
 
     fclose(access_text);
@@ -236,6 +251,8 @@ void insert_initial_data()
 
 void show_products()
 {
+    if (!rubrik_require_key(false)) return;
+
     int start_position, amount;
     printf("Posicao inicial: ");
     scanf("%d", &start_position);
@@ -251,7 +268,7 @@ void show_products()
     Product buffer;
     int count = 0;
 
-    while (fread(&buffer, sizeof(Product), 1, binary) == 1) {
+    while (rubrik_fread(&buffer, sizeof(Product), 1, binary) == 1) {
         printf("ID: %d | Categoria: %s | Marca: %s | Preco: %.2f\n",
                buffer.id, buffer.category, buffer.brand, buffer.price);
         count++;
@@ -263,6 +280,8 @@ void show_products()
 
 void show_accesses()
 {
+    if (!rubrik_require_key(false)) return;
+
     int start_position, amount;
     printf("Posicao inicial: ");
     scanf("%d", &start_position);
@@ -278,7 +297,7 @@ void show_accesses()
     Access buffer;
     int count = 0;
 
-    while (fread(&buffer, sizeof(Access), 1, binary) == 1) {
+    while (rubrik_fread(&buffer, sizeof(Access), 1, binary) == 1) {
         printf("ID: %d | Produto: %d | Usuario: %d | Data: %s | Tipo: %s\n",
                buffer.id, buffer.product_id, buffer.user_id, buffer.event_time, buffer.event_type);
         count++;
@@ -290,6 +309,8 @@ void show_accesses()
 
 void binary_search_product()
 {
+    if (!rubrik_require_key(false)) return;
+
     int target_id;
     Product buffer;
 
@@ -314,7 +335,7 @@ void binary_search_product()
         int mid = (first + last) / 2;
 
         fseek(binary, mid * sizeof(Product), SEEK_SET);
-        fread(&buffer, sizeof(Product), 1, binary);
+        rubrik_fread(&buffer, sizeof(Product), 1, binary);
 
         comparison++;
 
@@ -349,6 +370,8 @@ void binary_search_product()
 
 void binary_search_access()
 {
+    if (!rubrik_require_key(false)) return;
+
     int target_id;
     Access buffer;
 
@@ -373,7 +396,7 @@ void binary_search_access()
         int mid = (first + last) / 2;
 
         fseek(binary, mid * sizeof(Access), SEEK_SET);
-        fread(&buffer, sizeof(Access), 1, binary);
+        rubrik_fread(&buffer, sizeof(Access), 1, binary);
 
         comparison++;
 
@@ -409,6 +432,7 @@ void binary_search_access()
 bool search_product_partial_index(int target_id, Product *out, int *out_pos, int *comparisons)
 {
     if (product_index == NULL || product_clusters == 0) return false;
+    if (!rubrik_require_key(false)) return false;
 
     int first = 0;
     int last = product_clusters - 1;
@@ -439,7 +463,7 @@ bool search_product_partial_index(int target_id, Product *out, int *out_pos, int
     int found = -1;
 
     for (int i = 0; i < INTERVAL; i++) {
-        if (fread(&buffer, sizeof(Product), 1, binary) != 1) break;
+        if (rubrik_fread(&buffer, sizeof(Product), 1, binary) != 1) break;
         comps++;
 
         if (target_id == buffer.id) {
@@ -461,6 +485,8 @@ bool search_product_partial_index(int target_id, Product *out, int *out_pos, int
 
 void index_search_product()
 {
+    if (!rubrik_require_key(false)) return;
+
     int target_id;
     printf("Digite o ID do produto para buscar: ");
     scanf("%d", &target_id);
@@ -482,6 +508,8 @@ void index_search_product()
 
 void index_search_access()
 {
+    if (!rubrik_require_key(false)) return;
+
     int target_id;
     printf("Digite o ID do acesso para buscar: ");
     scanf("%d", &target_id);
@@ -517,7 +545,7 @@ void index_search_access()
     int found = -1;
 
     for (int i = 0; i < INTERVAL; i++) {
-        if (fread(&buffer, sizeof(Access), 1, binary) != 1) break;
+        if (rubrik_fread(&buffer, sizeof(Access), 1, binary) != 1) break;
         comparisons++;
 
         if (target_id == buffer.id) {
@@ -560,6 +588,8 @@ void add_product()
     scanf("%f", &new_product.price);
     getchar();
 
+    if (!rubrik_require_key(true)) return;
+
     format_text(new_product.category, category, sizeof(new_product.category));
     format_text(new_product.brand, brand, sizeof(new_product.brand));
     new_product.end_line = '\n';
@@ -571,16 +601,16 @@ void add_product()
     Product buffer;
     bool inserted = false;
 
-    while (fread(&buffer, sizeof(Product), 1, binary) == 1) {
+    while (rubrik_fread(&buffer, sizeof(Product), 1, binary) == 1) {
         if (!inserted && buffer.id > new_product.id) {
-            fwrite(&new_product, sizeof(Product), 1, aux);
+            rubrik_fwrite(&new_product, sizeof(Product), 1, aux);
             inserted = true;
         }
-        fwrite(&buffer, sizeof(Product), 1, aux);
+        rubrik_fwrite(&buffer, sizeof(Product), 1, aux);
     }
 
     if (!inserted) {
-        fwrite(&new_product, sizeof(Product), 1, aux);
+        rubrik_fwrite(&new_product, sizeof(Product), 1, aux);
     }
 
     fclose(binary);
@@ -619,6 +649,8 @@ void add_access()
     fgets(event_type, sizeof(event_type), stdin);
     event_type[strcspn(event_type, "\r\n")] = '\0';
 
+    if (!rubrik_require_key(true)) return;
+
     format_text(new_access.event_time, event_time, sizeof(new_access.event_time));
     format_text(new_access.event_type, event_type, sizeof(new_access.event_type));
     new_access.end_line = '\n';
@@ -630,16 +662,16 @@ void add_access()
     Access buffer;
     bool inserted = false;
 
-    while (fread(&buffer, sizeof(Access), 1, binary) == 1) {
+    while (rubrik_fread(&buffer, sizeof(Access), 1, binary) == 1) {
         if (!inserted && buffer.id > new_access.id) {
-            fwrite(&new_access, sizeof(Access), 1, aux);
+            rubrik_fwrite(&new_access, sizeof(Access), 1, aux);
             inserted = true;
         }
-        fwrite(&buffer, sizeof(Access), 1, aux);
+        rubrik_fwrite(&buffer, sizeof(Access), 1, aux);
     }
 
     if (!inserted) {
-        fwrite(&new_access, sizeof(Access), 1, aux);
+        rubrik_fwrite(&new_access, sizeof(Access), 1, aux);
     }
 
     fclose(binary);
@@ -663,6 +695,8 @@ void remove_product()
     scanf("%d", &target_id);
     getchar();
 
+    if (!rubrik_require_key(true)) return;
+
     FILE *binary = fopen("data/produtos.bin", "rb");
     FILE *aux = fopen("data/temp.bin", "wb");
     if (binary == NULL || aux == NULL) return;
@@ -672,10 +706,10 @@ void remove_product()
 
     while (true) {
         fseek(binary, offset, SEEK_SET);
-        if (fread(&buffer, sizeof(Product), 1, binary) != 1) break;
+        if (rubrik_fread(&buffer, sizeof(Product), 1, binary) != 1) break;
 
         if (buffer.id != target_id) {
-            fwrite(&buffer, sizeof(Product), 1, aux);
+            rubrik_fwrite(&buffer, sizeof(Product), 1, aux);
         }
 
         offset += sizeof(Product);
@@ -702,6 +736,8 @@ void remove_access()
     scanf("%d", &target_id);
     getchar();
 
+    if (!rubrik_require_key(true)) return;
+
     FILE *binary = fopen("data/acessos.bin", "rb");
     FILE *aux = fopen("data/temp.bin", "wb");
     if (binary == NULL || aux == NULL) return;
@@ -711,10 +747,10 @@ void remove_access()
 
     while (true) {
         fseek(binary, offset, SEEK_SET);
-        if (fread(&buffer, sizeof(Access), 1, binary) != 1) break;
+        if (rubrik_fread(&buffer, sizeof(Access), 1, binary) != 1) break;
 
         if (buffer.id != target_id) {
-            fwrite(&buffer, sizeof(Access), 1, aux);
+            rubrik_fwrite(&buffer, sizeof(Access), 1, aux);
         }
 
         offset += sizeof(Access);
@@ -736,6 +772,8 @@ void remove_access()
 
 void show_queries()
 {
+    if (!rubrik_require_key(false)) return;
+
     printf("\nCONSULTAS DO E-COMMERCE:\n");
 
     FILE *access_file = fopen("data/acessos.bin", "rb");
@@ -743,7 +781,7 @@ void show_queries()
         Access access;
         int views = 0, carts = 0, purchases = 0, total = 0;
 
-        while (fread(&access, sizeof(Access), 1, access_file) == 1) {
+        while (rubrik_fread(&access, sizeof(Access), 1, access_file) == 1) {
             total++;
             if (strncmp(access.event_type, "view", 4) == 0) views++;
             else if (strncmp(access.event_type, "cart", 4) == 0) carts++;
@@ -766,7 +804,7 @@ void show_queries()
         int count = 0;
         double sum = 0.0;
 
-        while (fread(&product, sizeof(Product), 1, product_file) == 1) {
+        while (rubrik_fread(&product, sizeof(Product), 1, product_file) == 1) {
             if (count == 0 || product.price > max_product.price) max_product = product;
             if (count == 0 || (product.price > 0 && product.price < min_product.price)) min_product = product;
             sum += product.price;
@@ -790,24 +828,28 @@ bool search_product_btree(int target_id, Product *out, int *comparisons)
     if (comparisons) *comparisons = comps;
     if (offset < 0) return false;
 
+    if (!rubrik_require_key(false)) return false;
+
     FILE *binary = fopen("data/produtos.bin", "rb");
     if (binary == NULL) return false;
 
     fseek(binary, (long)offset, SEEK_SET);
-    bool ok = (fread(out, sizeof(Product), 1, binary) == 1);
+    bool ok = (rubrik_fread(out, sizeof(Product), 1, binary) == 1);
     fclose(binary);
     return ok;
 }
 
 int search_access_exhaustive(int target_user_id, Access *sample_out)
 {
+    if (!rubrik_require_key(false)) return 0;
+
     FILE *binary = fopen("data/acessos.bin", "rb");
     if (binary == NULL) return 0;
 
     Access buffer;
     int count = 0;
 
-    while (fread(&buffer, sizeof(Access), 1, binary) == 1) {
+    while (rubrik_fread(&buffer, sizeof(Access), 1, binary) == 1) {
         if (buffer.user_id == target_user_id) {
             if (count == 0 && sample_out) *sample_out = buffer;
             count++;
@@ -821,6 +863,7 @@ int search_access_exhaustive(int target_user_id, Access *sample_out)
 int search_access_hash(int target_user_id, Access *sample_out)
 {
     if (!access_hash_ready) return 0;
+    if (!rubrik_require_key(false)) return 0;
 
     FILE *binary = fopen("data/acessos.bin", "rb");
     if (binary == NULL) return 0;
@@ -833,7 +876,7 @@ int search_access_hash(int target_user_id, Access *sample_out)
     while (cur != NULL) {
         if (cur->key == target_user_id) {
             fseek(binary, (long)cur->offset, SEEK_SET);
-            if (fread(&buffer, sizeof(Access), 1, binary) == 1) {
+            if (rubrik_fread(&buffer, sizeof(Access), 1, binary) == 1) {
                 if (count == 0 && sample_out) *sample_out = buffer;
                 count++;
             }
@@ -914,6 +957,8 @@ void compare_access_query()
 // Executa todos os experimentos exigidos no Trabalho II e imprime tabelas comparativas
 void run_trabalho2_benchmarks()
 {
+    if (!rubrik_require_key(false)) return;
+
     printf("\n========== EXPERIMENTOS DO TRABALHO II ==========\n");
 
     double t_build_btree = build_product_btree();
@@ -936,7 +981,7 @@ void run_trabalho2_benchmarks()
         for (int i = 0; i < 5 && total_p > 0; i++) {
             int pos = (i * (total_p - 1)) / 4;
             fseek(pf, pos * sizeof(Product), SEEK_SET);
-            if (fread(&tmp, sizeof(Product), 1, pf) == 1) test_ids[i] = tmp.id;
+            if (rubrik_fread(&tmp, sizeof(Product), 1, pf) == 1) test_ids[i] = tmp.id;
         }
         fclose(pf);
 
@@ -970,7 +1015,7 @@ void run_trabalho2_benchmarks()
         for (int i = 0; i < 5 && total_a > 0; i++) {
             int pos = (i * (total_a - 1)) / 4;
             fseek(af, pos * sizeof(Access), SEEK_SET);
-            if (fread(&tmp, sizeof(Access), 1, af) == 1) test_users[i] = tmp.user_id;
+            if (rubrik_fread(&tmp, sizeof(Access), 1, af) == 1) test_users[i] = tmp.user_id;
         }
         fclose(af);
 
@@ -992,6 +1037,8 @@ void run_trabalho2_benchmarks()
         }
     }
 
+    if (!rubrik_require_key(true)) return;
+
     // Teste 3.3: inclusao e remocao temporaria medindo modificacao incremental e recriacao
     printf("\n4) Inclusao e remocao (modificacao direta vs recriacao do indice):\n");
     printf("   %-28s | %-22s | %-20s\n", "Operacao", "Modificacao (ms)", "Recriacao (ms)");
@@ -1005,7 +1052,7 @@ void run_trabalho2_benchmarks()
         Product last_p = {0};
         if (orig_offset >= (long long)sizeof(Product)) {
             fseek(pf, (long)(orig_offset - (long long)sizeof(Product)), SEEK_SET);
-            fread(&last_p, sizeof(Product), 1, pf);
+            rubrik_fread(&last_p, sizeof(Product), 1, pf);
         }
 
         Product test_p;
@@ -1016,7 +1063,7 @@ void run_trabalho2_benchmarks()
         test_p.end_line = '\n';
 
         fseek(pf, 0, SEEK_END);
-        fwrite(&test_p, sizeof(Product), 1, pf);
+        rubrik_fwrite(&test_p, sizeof(Product), 1, pf);
         fclose(pf);
 
         double s = get_time_ms();
@@ -1030,8 +1077,8 @@ void run_trabalho2_benchmarks()
         FILE *in = fopen("data/produtos.bin", "rb");
         FILE *out = fopen("data/temp.bin", "wb");
         Product buf;
-        while (fread(&buf, sizeof(Product), 1, in) == 1) {
-            if (buf.id != test_p.id) fwrite(&buf, sizeof(Product), 1, out);
+        while (rubrik_fread(&buf, sizeof(Product), 1, in) == 1) {
+            if (buf.id != test_p.id) rubrik_fwrite(&buf, sizeof(Product), 1, out);
         }
         fclose(in);
         fclose(out);
@@ -1054,7 +1101,7 @@ void run_trabalho2_benchmarks()
         Access last_a = {0};
         if (orig_offset >= (long long)sizeof(Access)) {
             fseek(af, (long)(orig_offset - (long long)sizeof(Access)), SEEK_SET);
-            fread(&last_a, sizeof(Access), 1, af);
+            rubrik_fread(&last_a, sizeof(Access), 1, af);
         }
 
         Access test_a;
@@ -1066,7 +1113,7 @@ void run_trabalho2_benchmarks()
         test_a.end_line = '\n';
 
         fseek(af, 0, SEEK_END);
-        fwrite(&test_a, sizeof(Access), 1, af);
+        rubrik_fwrite(&test_a, sizeof(Access), 1, af);
         fclose(af);
 
         double s = get_time_ms();
@@ -1080,8 +1127,8 @@ void run_trabalho2_benchmarks()
         FILE *in = fopen("data/acessos.bin", "rb");
         FILE *out = fopen("data/temp.bin", "wb");
         Access buf;
-        while (fread(&buf, sizeof(Access), 1, in) == 1) {
-            if (buf.id != test_a.id) fwrite(&buf, sizeof(Access), 1, out);
+        while (rubrik_fread(&buf, sizeof(Access), 1, in) == 1) {
+            if (buf.id != test_a.id) rubrik_fwrite(&buf, sizeof(Access), 1, out);
         }
         fclose(in);
         fclose(out);

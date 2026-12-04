@@ -57,6 +57,46 @@ Já no Python, se você optar por baixar o dataset oficial direto da fonte, ele 
 
 ---
 
+### Experimentos de índices em memória
+
+#### 1. Criação dos índices em memória
+
+| Estrutura | Arquivo / Campo | Parâmetros | Tempo (ms) |
+| --- | --- | --- | --- |
+| **Árvore B** | `produtos.bin` | Página: 4096 B | $T = 85$ | Máx. chaves: 169 | Nodo: 4072 B | 12.8100 |
+| **Tabela Hash** | `acessos.bin` (`user_id`) | 65.536 buckets | Encadeamento separado | 10.000 entradas | 28.5275 |
+
+#### 2. Consultas sobre chave de ordenação (`produtos.bin` $\rightarrow$ `id`)
+
+| Product ID | Encontrado | Índice Parcial (ms) | Árvore B (ms) |
+| --- | --- | --- | --- |
+| `1001588` | Sim | 0.1544 | 0.1229 |
+| `4100356` | Sim | 0.1803 | 0.1130 |
+| `13300038` | Sim | 0.2687 | 0.1143 |
+| `26300188` | Sim | 0.1739 | 0.1185 |
+| `60500002` | Sim | 0.2199 | 0.1187 |
+
+#### 3. Consultas sobre coluna não-chave (`acessos.bin` $\rightarrow$ `user_id`)
+
+| User ID | Ocorrências | Busca Exaustiva (ms) | Tabela Hash (ms) |
+| --- | --- | --- | --- |
+| `520088904` | 18 | 27.5594 | 0.3069 |
+| `514879067` | 1 | 27.2407 | 0.2668 |
+| `540538859` | 5 | 30.5892 | 0.2657 |
+| `513569912` | 19 | 27.6419 | 0.3436 |
+| `541970272` | 1 | 28.8240 | 0.2077 |
+
+#### 4. Inclusão e remoção (modificação direta vs. recriação do índice)
+
+| Operação | Modificação (ms) | Recriação (ms) |
+| --- | --- | --- |
+| **Árvore B** - Inclusão | 0.0007 | 12.9393 |
+| **Árvore B** - Remoção | 0.0013 | 12.5455 |
+| **Tabela Hash** - Inclusão | 0.0008 | 28.8288 |
+| **Tabela Hash** - Remoção | 0.0008 | 28.7336 |
+
+---
+
 ### Como rodar
 
 Basta compilar o C e executar. O próprio executável já roda primeiro o script em Python caso os arquivos ainda não tenham sido gerados:
